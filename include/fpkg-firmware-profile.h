@@ -59,19 +59,18 @@ static const struct fpkg_firmware_profile fpkg_firmware_profiles[] = {
      UINT64_C(0xffffffff80469ba8), UINT64_C(0xffffffff80580e10),
      UINT64_C(0xffffffff807acf10), 0x198U, 0x1a0U,
      0x474U, 0x478U, 0x470},
+    /* 14.20: phase3/4, worker, mailbox and cleanup_resume verified against
+     * 1420_kernel.elf (EchoStretch/kstuff-ng#124; worker + 0x470 =
+     * 0xffffffff805812c0). */
     {0x1420U, 0x6a09b0U, 0x6a13a2U, 0x6a1086U,
      0x12bU, 0x15bU, FPKG_REG_R13, FPKG_REG_R14,
      FPKG_REG_R15, FPKG_REG_RBX, 0xaU,
      FPKG_VERIFY_SUCCESS_PACKED_STACK_150,
      UINT64_C(0xffffffff80210000), UINT64_C(0xffffffff80ef0000),
-     UINT64_C(0xffffffff83bda778), UINT64_C(0xffffffff80469ba0),
-     UINT64_C(0xffffffff80469ba8), UINT64_C(0xffffffff80581280),
+     UINT64_C(0xffffffff83bda778), UINT64_C(0xffffffff804654f0),
+     UINT64_C(0xffffffff804654f8), UINT64_C(0xffffffff80580e50),
      UINT64_C(0xffffffff807ad0b0), 0x198U, 0x1a0U,
-     0x474U, 0x478U,
-     /* Not verified against a 14.20 kernel ELF; cleanup_resume
-      * 0xffffffff805812c0 comes from upstream #107 relocation mapping
-      * (delta 0x40 from worker 0xffffffff80581280). */
-     0x40},
+     0x474U, 0x478U, 0x470},
     {0x1422U, 0x6a09b0U, 0x6a13a2U, 0x6a1086U,
      0x12bU, 0x15bU, FPKG_REG_R13, FPKG_REG_R14,
      FPKG_REG_R15, FPKG_REG_RBX, 0xaU,
