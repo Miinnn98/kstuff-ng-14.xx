@@ -6,6 +6,7 @@
 #include "structs.h"
 #include "traps.h"
 #include "fpkg.h"
+#include "syscall_fixes.h"
 
 static int copy_from_kernel_raw(void* dst, uint64_t src, uint64_t sz)
 {
@@ -1178,7 +1179,7 @@ void start_syscall_with_dbgregs(uint64_t* regs, const uint64_t* dbgregs)
     }
 }
 
-#if KSTUFF_FPKG_P2
+#if KSTUFF_KELF_NO_TF
 int start_syscall_with_exit_hook(uint64_t* regs, uint64_t exit_flags)
 {
     // Same frame as start_syscall_with_dbgregs minus the DR install: had_dbregs=1 keeps pcb_flags untouched and the reset DR7 restore is a no-op under no-TF.
@@ -1208,9 +1209,17 @@ void handle_utils_trap(uint64_t* regs, uint32_t trapno)
         if(tail[1] & (SYSCALL_EXIT_FPKG_P2_DISARM | SYSCALL_EXIT_FPKG_P2_RESERVE))
             fpkg_p2_syscall_exit(tail[1]);
 #endif
+#if KSTUFF_KELF_NO_TF
+        if(tail[1] & SYSCALL_EXIT_ASLR_DISARM)
+            aslr_notf_syscall_exit(tail[1]);
+#endif
         regs[RSP] += FRAME_QWORDS * sizeof(uint64_t);
         regs[RIP] = tail[8];
         finish_npdrm_ioctl_state();
         observe_current_syscall_finish();
     }
+#if KSTUFF_KELF_NO_TF
+    else if(trapno == ASLR_NOTF_TRAP_VOP_RETURN)
+        aslr_notf_handle_vop_return(regs);
+#endif
 }

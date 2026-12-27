@@ -58,7 +58,7 @@ int read_cr0_clear_ts_checked(uint64_t* cr0);
 int write_cr0_checked(uint64_t cr0);
 int defer_cr0_restore_checked(uint64_t cr0);
 void start_syscall_with_dbgregs(uint64_t* regs, const uint64_t* dbgregs);
-#if KSTUFF_FPKG_P2
+#if KSTUFF_KELF_NO_TF
 int start_syscall_with_exit_hook(uint64_t* regs, uint64_t exit_flags);
 #endif
 void handle_utils_trap(uint64_t* regs, uint32_t trapno);
