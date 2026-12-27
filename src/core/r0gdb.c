@@ -300,6 +300,15 @@ static int find_current_tss_cpu(void)
     return -1;
 }
 
+// Write only the IST slots: the scheduler updates rsp0 (+0x04) on every switch,
+// and writing back a stale full TSS corrupts another thread's kernel stack.
+static void write_tss_ists(uint64_t tss, uint64_t ist3, uint64_t ist4, uint64_t ist6)
+{
+    uint64_t ist34[2] = {ist3, ist4};
+    copyin(tss + 0x34, ist34, sizeof(ist34)); // IST3, IST4
+    copyin(tss + 0x4c, &ist6, sizeof(ist6));  // IST6
+}
+
 static int r0gdb_setup(void)
 {
     if(init_run)
@@ -375,17 +384,11 @@ static int r0gdb_setup(void)
     {
         uint64_t tss_for_cpu = offsets.tss_array + cpu * 0x68;
         uint64_t gadget_stack = gadget_stacks[cpu];
-        char utss[0x68];
-        copyout(utss, tss_for_cpu, 0x68);
-        og_tss[cpu][0] = *(volatile uint64_t*)(utss+0x34);
-        og_tss[cpu][1] = *(volatile uint64_t*)(utss+0x3c);
-        og_tss[cpu][2] = *(volatile uint64_t*)(utss+0x4c);
+        copyout(og_tss[cpu], tss_for_cpu + 0x34, 16);
+        copyout(&og_tss[cpu][2], tss_for_cpu + 0x4c, 8);
         if(cpu == active_cpu)
-            kstack = *(volatile uint64_t*)(utss+0x3c) - 0x28;
-        *(volatile uint64_t*)(utss+0x34) = gadget_stack + 0xe0;
-        *(volatile uint64_t*)(utss+0x3c) = gadget_stack + 0x1f0;
-        *(volatile uint64_t*)(utss+0x4c) = gadget_stack + 0x440;
-        copyin(tss_for_cpu, utss, 0x68);
+            kstack = og_tss[cpu][1] - 0x28;
+        write_tss_ists(tss_for_cpu, gadget_stack + 0xe0, gadget_stack + 0x1f0, gadget_stack + 0x440);
     }
     uint64_t active_stack = gadget_stacks[active_cpu];
     kframe = active_stack + 0x1c8;
@@ -423,12 +426,7 @@ static void r0gdb_restore_gates(void)
     for(int cpu = 0; cpu < R0GDB_CPU_COUNT; cpu++)
     {
         uint64_t tss_for_cpu = offsets.tss_array + cpu * 0x68;
-        char utss[0x68];
-        copyout(utss, tss_for_cpu, 0x68);
-        *(volatile uint64_t*)(utss+0x34) = og_tss[cpu][0];
-        *(volatile uint64_t*)(utss+0x3c) = og_tss[cpu][1];
-        *(volatile uint64_t*)(utss+0x4c) = og_tss[cpu][2];
-        copyin(tss_for_cpu, utss, 0x68);
+        write_tss_ists(tss_for_cpu, og_tss[cpu][0], og_tss[cpu][1], og_tss[cpu][2]);
     }
 
     copyin(offsets.idt+1*16, og_idt1, 16);
@@ -1130,7 +1128,10 @@ int r0gdb_init(void* ds, int a, int b, uintptr_t c, uintptr_t d)
      * kdata anchor.  They differ by 0x1010000.  Firmware 3.00+ uses the same
      * anchor on both sides.
      */
-    if((r0gdb_get_fw_version() >> 16) <= 0x270)
+    uint32_t ver = r0gdb_get_fw_version();
+    if(!ver)
+        return -1;
+    if((ver >> 16) <= 0x270)
         kdata_base -= 0x1010000;
     if(!set_offsets())
     {
@@ -1142,9 +1143,14 @@ int r0gdb_init(void* ds, int a, int b, uintptr_t c, uintptr_t d)
 //kernel_get_fw_version from sb's sdk
 uint32_t r0gdb_get_fw_version(void)
 {
+    static uint32_t cached = 0;
+    if(cached)
+        return cached;
     int mib[2] = {1, 46};
-    unsigned long size = sizeof(mib);
     unsigned int version = 0;
-    sysctl(mib, 2, &version, &size, 0, 0);
+    size_t size = sizeof(version);
+    if(sysctl(mib, 2, &version, &size, 0, 0) != 0 || size < sizeof(version) || version == 0)
+        return 0;
+    cached = version;
     return version;
 }
