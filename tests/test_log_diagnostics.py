@@ -114,6 +114,47 @@ class LogDiagnosticsTests(unittest.TestCase):
             self.assertEqual(parsed[0]["sessions"][0]["firmware"], "1420")
             self.assertTrue(parsed[0]["sessions"][0]["install_succeeded"])
 
+    def test_detects_v016_pr40_pr44_and_110_141_signatures(self) -> None:
+        sample = [
+            "1.0 kstuff-ng: args ok rwpair=3/4 kpipe=ffff5555",
+            "1.1 kstuff-ng: DIAG fwver=0x1423; entering CFI/int3-hook setup",
+            "1.2 kstuff-ng: DIAG P3 relay start (deny=0 noxo=1 file=0 writer=-1 klog=0)",
+            "1.3 kstuff-ng: r0gdb_setup: bind_to_some_cpu failed (tid=101 get_rv=0 get_err=0 mask=0xffff fail_mask=0xffff last_err=1)",
+            "2.0 kstuff-k: #12 crypto rejected fake handle op=2108000 handle=13000101 src=0 dst=0 len=0 pos=0 keys=0",
+            "2.1 kstuff-k: #13 P3 block refused id=2 out=4000 staged=2000 dst=1000 src=2000",
+            "3.0 cleanup_a53io_pkg_keys() line=25062 error=-40 0xffffffd8",
+            "3.1 kstuff-ng: DIAG P2 scope[0] td=0xffff8b6680c28000 state=0x100000003 p2=0xd tdstate=1 wchan=0xffff8b5e28327800 wmesg=ppfscleanup",
+            "4.0 kstuff-ng: DIAG P3 alive ms=1070513 acquired=12784 trace=5485 mblk=1890 blk=1371 live=0 klog_out=2360 klog_drop=3 file_out=606 file_drop=853",
+            "4.1 kstuff-ng: DIAG P3 fsync slow ms=12082902 bytes=83",
+            "4.2 kstuff-ng: DIAG P3 lock acquired=100 pass=100 returns=100 sleeps=1 wakes=1 restarts=0 handoffs=1 spins=0 handovers=0 handover_ret=0x0 heals=2 rearms=3 word=0x1",
+        ]
+        report = analyze_kstuff_log.analyze_session(1, sample)
+        self.assertEqual(
+            report.p3_config,
+            {"deny": 0, "noxo": 1, "file": 0, "writer": -1, "klog": 0},
+        )
+        self.assertEqual(report.p3_klog_drop_max, 3)
+        self.assertEqual(report.p3_file_drop_max, 853)
+        self.assertEqual(report.p3_fsync_slow_max_ms, 12082902)
+        self.assertEqual(report.p3_lock_heals, 2)
+        self.assertEqual(report.p3_lock_rearms, 3)
+        codes = {f["code"] for f in report.findings}
+        self.assertEqual(
+            codes,
+            {
+                "r0gdb_setup_failed",
+                "crypto_urgent_failure",
+                "p3_block_refused",
+                "ppfscleanup_deadlock",
+                "p3_klog_drop",
+                "p3_file_log_drop",
+                "p3_fsync_slow",
+                "p3_lock_healed",
+            },
+        )
+        rendered = analyze_kstuff_log.format_text(Path("sample.log"), [report])
+        self.assertIn("file=0", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

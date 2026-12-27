@@ -26,8 +26,13 @@ _RE_RESIDENT_PROBE = re.compile(
 _RE_PROBE_FW = re.compile(r"fpkg-resume:\s+resident probe enter fw=([0-9a-fA-F]+)")
 _RE_PROBE_RET = re.compile(r"fpkg-resume:\s+resident probe return=0x([0-9a-fA-F]+)")
 _RE_P3_START = re.compile(
-    r"DIAG P3 relay start \(deny=(\d+)\s+noxo=(\d+)\s+writer=(\d+)\s+klog=(\d+)\)"
+    r"DIAG P3 relay start \(deny=(\d+)\s+noxo=(\d+)(?:\s+file=(\d+))?\s+writer=(-?\d+)\s+klog=(-?\d+)\)"
 )
+_RE_P3_ALIVE = re.compile(
+    r"DIAG P3 alive .*?klog_drop=(\d+)\s+file_out=(\d+)\s+file_drop=(\d+)"
+)
+_RE_P3_FSYNC_SLOW = re.compile(r"DIAG P3 fsync slow ms=(\d+)\s+bytes=(\d+)")
+_RE_P3_LOCK = re.compile(r"DIAG P3 lock .*?heals=(\d+)\s+rearms=(\d+)")
 _RE_P3_FSELF = re.compile(
     r"DIAG P3 fself hdr=(\d+)\s+auth=(\d+)\s+seg=(\d+)\s+blk=(\d+)\s+mblk=(\d+)\s+"
     r"tries=(\d+)\s+deny=(\d+)\s+native=(\d+)\s+alias=(\d+)\s+fin=(\d+)\s+live=(\d+)\s+"
@@ -55,6 +60,14 @@ _RE_REGISTER_KEY_ERR = re.compile(r"registerMountKey\(\d+\)\s+ret\s+(-?\d+)")
 _RE_CLEAR_KEY_ERR = re.compile(r"sceSblPfsClearKey\(\d+\)\s+ret\s+(-?\d+)")
 _RE_SIGSEGV_FAULT = re.compile(r"#\s*fault address:\s*([0-9a-fA-F]+)")
 _RE_SIGSEGV_RIP_OFF = re.compile(r"#\s*rip offset:\s*(.+)$")
+_RE_R0GDB_SETUP_FAIL = re.compile(
+    r"r0gdb_setup:\s+(bind_to_some_cpu failed|find_current_tss_cpu failed|gadget_stack alloc failed|duplicate gadget_stack)\s*(.*)$"
+)
+_RE_CRYPTO_URGENT_FAIL = re.compile(
+    r"kstuff-k:.*?crypto\s+((?:unreadable message=|rejected fake handle|fpu enter failed|xts failed|hmac failed|mixed fake and native|resume push failed).*)$"
+)
+_RE_P3_BLOCK_REFUSED = re.compile(r"kstuff-k:.*?(P3 block refused\s+.*)$")
+_RE_PPFSCLEANUP_DEADLOCK = re.compile(r"(wmesg=ppfscleanup|cleanup_a53io_pkg_keys\(\).*error=-40)")
 
 
 @dataclass
@@ -80,6 +93,11 @@ class SessionReport:
     p3_verify_xo_values: list[str] = field(default_factory=list)
     p3_watch_stuck: int = 0
     p3_watch_strands: int = 0
+    p3_klog_drop_max: int = 0
+    p3_file_drop_max: int = 0
+    p3_fsync_slow_max_ms: int = 0
+    p3_lock_heals: int = 0
+    p3_lock_rearms: int = 0
     findings: list[dict[str, str]] = field(default_factory=list)
     last_lines: list[str] = field(default_factory=list)
 
@@ -163,12 +181,24 @@ def analyze_session(index: int, lines: list[str]) -> SessionReport:
             report.resident_probe_return = f"0x{m.group(1).lower()}"
 
         if m := _RE_P3_START.search(line):
-            report.p3_config = {
+            cfg = {
                 "deny": int(m.group(1)),
                 "noxo": int(m.group(2)),
-                "writer": int(m.group(3)),
-                "klog": int(m.group(4)),
+                "writer": int(m.group(4)),
+                "klog": int(m.group(5)),
             }
+            if m.group(3) is not None:
+                cfg["file"] = int(m.group(3))
+            report.p3_config = cfg
+
+        if m := _RE_P3_ALIVE.search(line):
+            report.p3_klog_drop_max = max(report.p3_klog_drop_max, int(m.group(1)))
+            report.p3_file_drop_max = max(report.p3_file_drop_max, int(m.group(3)))
+        if m := _RE_P3_FSYNC_SLOW.search(line):
+            report.p3_fsync_slow_max_ms = max(report.p3_fsync_slow_max_ms, int(m.group(1)))
+        if m := _RE_P3_LOCK.search(line):
+            report.p3_lock_heals = max(report.p3_lock_heals, int(m.group(1)))
+            report.p3_lock_rearms = max(report.p3_lock_rearms, int(m.group(2)))
 
         if "DIAG RACE " in line or "DIAG ALIASREAD " in line:
             report.has_fastrace_diag = True
@@ -326,6 +356,35 @@ def analyze_session(index: int, lines: list[str]) -> SessionReport:
             segv_fault = f"0x{m.group(1).lower()}"
         if m := _RE_SIGSEGV_RIP_OFF.search(line):
             segv_rip = m.group(1).strip()
+        if m := _RE_R0GDB_SETUP_FAIL.search(line):
+            detail = f"{m.group(1)} {m.group(2)}".strip()
+            _add_finding(
+                report,
+                "r0gdb_setup_failed",
+                "EchoStretch#100 / #141",
+                detail,
+            )
+        if m := _RE_CRYPTO_URGENT_FAIL.search(line):
+            _add_finding(
+                report,
+                "crypto_urgent_failure",
+                "PR #40 diagnostics",
+                m.group(1).strip(),
+            )
+        if m := _RE_P3_BLOCK_REFUSED.search(line):
+            _add_finding(
+                report,
+                "p3_block_refused",
+                "PR #40 diagnostics",
+                m.group(1).strip(),
+            )
+        if m := _RE_PPFSCLEANUP_DEADLOCK.search(line):
+            _add_finding(
+                report,
+                "ppfscleanup_deadlock",
+                "EchoStretch#110",
+                f"Failed mountppfs cleanup wedge ({m.group(1)})",
+            )
 
     # Post-scan structural findings
     if segv_fault is not None:
@@ -374,6 +433,35 @@ def analyze_session(index: int, lines: list[str]) -> SessionReport:
             f"DIAG P3 fself last_fail={report.p3_fself_last['last_fail']}",
         )
 
+    if report.p3_file_drop_max > 0:
+        _add_finding(
+            report,
+            "p3_file_log_drop",
+            "Issue #43 / PR #44 (KSTUFF_P3_FILE_LOG=0)",
+            f"/data/kstuff_p3.log queue dropped up to {report.p3_file_drop_max} line(s)",
+        )
+    if report.p3_klog_drop_max > 0:
+        _add_finding(
+            report,
+            "p3_klog_drop",
+            "P3 klog queue pressure",
+            f"P3 klog queue dropped up to {report.p3_klog_drop_max} line(s)",
+        )
+    if report.p3_fsync_slow_max_ms >= 1000:
+        _add_finding(
+            report,
+            "p3_fsync_slow",
+            "EchoStretch#118 / PR #44 (KSTUFF_P3_FILE_LOG=0)",
+            f"/data/kstuff_p3.log fsync blocked up to {report.p3_fsync_slow_max_ms} ms",
+        )
+    if report.p3_lock_heals > 0:
+        _add_finding(
+            report,
+            "p3_lock_healed",
+            "P3 lock recovery",
+            f"heals={report.p3_lock_heals}, rearms={report.p3_lock_rearms}",
+        )
+
     non_empty = [ln.strip() for ln in lines if ln.strip()]
     report.last_lines = non_empty[-3:]
     return report
@@ -391,11 +479,12 @@ def format_text(path: Path, sessions: list[SessionReport]) -> str:
     out: list[str] = [f"=== {path} ({len(sessions)} session(s)) ==="]
     for s in sessions:
         fw = s.firmware or "unknown"
-        p3 = (
-            f"deny={s.p3_config['deny']} noxo={s.p3_config['noxo']}"
-            if s.p3_config
-            else "none"
-        )
+        if s.p3_config:
+            p3 = f"deny={s.p3_config['deny']} noxo={s.p3_config['noxo']}"
+            if "file" in s.p3_config:
+                p3 += f" file={s.p3_config['file']}"
+        else:
+            p3 = "none"
         install_state = (
             "ok"
             if s.install_succeeded
